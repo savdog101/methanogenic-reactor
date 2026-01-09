@@ -1,0 +1,349 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Pico Temperature Monitor & Control</title>
+
+<!-- local Chart.js -->
+<script src="chart.min.js"></script>
+
+<style>
+    body { font-family: Arial, sans-serif; margin: 20px; }
+    #status { margin-bottom: 6px; }
+    #tempValue { font-size: 2rem; font-weight: bold; }
+    canvas { max-width: 760px; max-height: 380px; }
+    #controlBox { margin-top: 18px; padding: 10px; border: 1px solid #ddd; width: 360px; }
+</style>
+</head>
+<body>
+
+<h1>Pico Temperature Monitor & Control</h1>
+
+<div id="status">Initializing…</div>
+<div>Temperature: <span id="tempValue">--</span> °C</div>
+
+<canvas id="tempChart"></canvas>
+
+<!-- ✨ METHANE DISPLAY -->
+<h2>Methane Level</h2>
+<div>Methane: <span id="methValue">--</span> ppm</div>
+<canvas id="methChart"></canvas>
+
+<div id="controlBox">
+    <h3>Set Target Temperature</h3>
+    <input type="number" id="setTemp" value="32.0" step="0.1" style="width:120px;">
+    <button id="setBtn">Send to Pico</button>
+
+    <button id="stabBtn" style="margin-left:10px;">Stabilise</button>
+
+    <div id="setStatus" style="margin-top:8px; color:green;"></div>
+</div>
+
+<script>
+const PICO_IP = "http://192.168.4.1";
+const TEMP_URL = PICO_IP + "/temp";
+const METH_URL = PICO_IP + "/methane";
+const SET_URL = PICO_IP + "/set?value=";
+const STAB_URL = PICO_IP + "/stabilise";
+
+let t0 = Date.now();
+
+// ---------------------------
+//  TEMPERATURE CHART
+// ---------------------------
+const ctx = document.getElementById("tempChart").getContext("2d");
+const chart = new Chart(ctx, {
+    type: 'line',
+    data: {
+        labels: [],
+        datasets: [{
+            label: 'Temperature (°C)',
+            data: [],
+            fill: false,
+            borderWidth: 2,
+            borderColor: 'blue',
+            tension: 0.1
+        }]
+    },
+    options: {
+        animation: false,
+        scales: {
+            x: { title: { display: true, text: 'Time (s)' } },
+            y: { title: { display: true, text: 'Temperature (°C)' } }
+        }
+    }
+});
+
+// ---------------------------
+//  METHANE CHART (NOW PPM)
+// ---------------------------
+const mctx = document.getElementById("methChart").getContext("2d");
+const methChart = new Chart(mctx, {
+    type: 'line',
+    data: {
+        labels: [],
+        datasets: [{
+            label: 'Methane (ppm)',
+            data: [],
+            fill: false,
+            borderWidth: 2,
+            borderColor: 'red',
+            tension: 0.1
+        }]
+    },
+    options: {
+        animation: false,
+        scales: {
+            x: { title: { display: true, text: 'Time (s)' } },
+            y: { title: { display: true, text: 'PPM' } }
+        }
+    }
+});
+
+// ---------------------------
+//  POLL BOTH SENSORS
+// ---------------------------
+async function pollTemp() {
+    try {
+        const resp = await fetch(TEMP_URL + "?t=" + Date.now(), { cache: "no-store" });
+        if (!resp.ok) throw new Error("HTTP " + resp.status);
+        const text = await resp.text();
+        const temp = parseFloat(text);
+        if (isNaN(temp)) throw new Error("Invalid temp: " + text);
+
+        document.getElementById("tempValue").textContent = temp.toFixed(2);
+        document.getElementById("status").textContent = "Connected to Pico";
+
+        let tSec = ((Date.now() - t0) / 1000).toFixed(1);
+        chart.data.labels.push(tSec);
+        chart.data.datasets[0].data.push(temp);
+
+        if (chart.data.labels.length > 200) {
+            chart.data.labels.shift();
+            chart.data.datasets[0].data.shift();
+        }
+        chart.update();
+    } catch (e) {
+        console.error(e);
+        document.getElementById("status").textContent = "Disconnected — retrying";
+    }
+}
+
+async function pollMeth() {
+    try {
+        const resp = await fetch(METH_URL + "?t=" + Date.now(), { cache: "no-store" });
+        if (!resp.ok) throw new Error("HTTP " + resp.status);
+        const text = await resp.text();
+        const value = parseFloat(text);
+        if (isNaN(value)) throw new Error("Invalid methane: " + text);
+
+        document.getElementById("methValue").textContent = value.toFixed(0);
+
+        let tSec = ((Date.now() - t0) / 1000).toFixed(1);
+        methChart.data.labels.push(tSec);
+        methChart.data.datasets[0].data.push(value);
+
+        if (methChart.data.labels.length > 200) {
+            methChart.data.labels.shift();
+            methChart.data.datasets[0].data.shift();
+        }
+        methChart.update();
+    } catch (e) {
+        console.error(e);
+    }
+}
+
+// Start polling
+setInterval(() => {
+    pollTemp();
+    pollMeth();
+}, 1000);
+
+// ---------------------------
+//  SETPOINT BUTTON
+// ---------------------------
+document.getElementById("setBtn").addEventListener("click", async () => {
+    const val = document.getElementById("setTemp").value;
+    document.getElementById("setStatus").textContent = "Sending...";
+    try {
+        const resp = await fetch(SET_URL + encodeURIComponent(val), { cache: "no-store" });
+        const text = await resp.text();
+        if (resp.ok && text.trim().toUpperCase().startsWith("OK")) {
+            document.getElementById("setStatus").textContent = "Setpoint updated to " + val + " °C";
+        } else {
+            document.getElementById("setStatus").textContent = "Setpoint request failed";
+        }
+    } catch (e) {
+        console.error(e);
+        document.getElementById("setStatus").textContent = "Connection failed";
+    }
+});
+
+// ---------------------------
+//  STABILISE BUTTON
+// ---------------------------
+document.getElementById("stabBtn").addEventListener("click", async () => {
+    try {
+        await fetch(STAB_URL, { cache: "no-store" });
+        alert("Temperature stabilisation triggered.");
+    } catch (e) {
+        alert("Could not reach Pico.");
+    }
+});
+</script>
+
+<!-- ========================= CSV LOGGING & DOWNLOADS (ADDED) ========================= -->
+<script>
+// ---------------------------
+//  CONFIG
+// ---------------------------
+const AUTO_FILENAME_TEMP = "pico_log_temp.csv";       // overwritten silently
+const AUTO_FILENAME_METH = "pico_log_methane.csv";    // overwritten silently
+let tempLog = [];   // {time: ISOstring, value: number}
+let methLog = [];   // {time: ISOstring, value: number}
+let lastAutoSave = Date.now();
+
+// ---------------------------
+//  APPEND LOG (called each poll)
+// ---------------------------
+// We sample once per second from the displayed values (keeps parity with your polling)
+setInterval(() => {
+    const tText = document.getElementById("tempValue").textContent;
+    const mText = document.getElementById("methValue").textContent;
+    const t = parseFloat(tText);
+    const m = parseFloat(mText);
+    const now = new Date().toISOString();
+
+    if (!isNaN(t)) {
+        tempLog.push({ time: now, value: t });
+    }
+    if (!isNaN(m)) {
+        methLog.push({ time: now, value: m });
+    }
+}, 1000);
+
+// ---------------------------
+//  CSV generation helpers
+// ---------------------------
+function toCsvString(rows, headers) {
+    // rows: array of objects, headers: array of keys in order
+    const esc = (s) => {
+        if (s == null) return '';
+        const str = String(s);
+        // escape quotes by doubling, wrap in quotes if contains comma/newline/quote
+        if (str.indexOf('"') !== -1 || str.indexOf(',') !== -1 || str.indexOf('\n') !== -1) {
+            return '"' + str.replace(/"/g, '""') + '"';
+        }
+        return str;
+    };
+    const headerLine = headers.join(",");
+    const lines = rows.map(r => headers.map(h => esc(r[h])).join(","));
+    return headerLine + "\n" + lines.join("\n");
+}
+
+function downloadBlob(text, filename, mime="text/csv") {
+    const blob = new Blob([text], { type: mime + ";charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.style.display = "none";
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => {
+        URL.revokeObjectURL(url);
+        document.body.removeChild(a);
+    }, 1500);
+}
+
+// ---------------------------
+//  AUTO DOWNLOAD every 1 minute (silent overwrite)
+// ---------------------------
+function autoSaveCsvs() {
+    // Temperature CSV
+    if (tempLog.length > 0) {
+        const rows = tempLog.map(r => ({ Time: r.time, Temperature_C: r.value }));
+        const csv = toCsvString(rows, ["Time", "Temperature_C"]);
+        downloadBlob(csv, AUTO_FILENAME_TEMP);
+    }
+    // Methane CSV
+    if (methLog.length > 0) {
+        const rows = methLog.map(r => ({ Time: r.time, Methane_ppm: r.value }));
+        const csv = toCsvString(rows, ["Time", "Methane_ppm"]);
+        downloadBlob(csv, AUTO_FILENAME_METH);
+    }
+    lastAutoSave = Date.now();
+}
+
+// schedule: every 60s
+setInterval(() => {
+    if (Date.now() - lastAutoSave >= 60000) autoSaveCsvs();
+}, 5000); // check every 5s
+
+// ---------------------------
+//  MANUAL: Save full timestamped CSV (keeps history)
+// ---------------------------
+function saveFullCsvs() {
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+    if (tempLog.length > 0) {
+        const rows = tempLog.map(r => ({ Time: r.time, Temperature_C: r.value }));
+        const csv = toCsvString(rows, ["Time", "Temperature_C"]);
+        downloadBlob(csv, `pico_full_temp_${stamp}.csv`);
+    }
+    if (methLog.length > 0) {
+        const rows = methLog.map(r => ({ Time: r.time, Methane_ppm: r.value }));
+        const csv = toCsvString(rows, ["Time", "Methane_ppm"]);
+        downloadBlob(csv, `pico_full_methane_${stamp}.csv`);
+    }
+}
+
+// ---------------------------
+//  GRAPH CSV: export data up to click (not previous minute)
+// ---------------------------
+function saveGraphCsv(type) {
+    if (type === "temp") {
+        if (tempLog.length === 0) return;
+        const rows = tempLog.map(r => ({ Time: r.time, Value: r.value }));
+        const csv = toCsvString(rows, ["Time", "Value"]);
+        downloadBlob(csv, `temperature_graph_${new Date().toISOString().replace(/[:.]/g,"-")}.csv`);
+    } else {
+        if (methLog.length === 0) return;
+        const rows = methLog.map(r => ({ Time: r.time, Value: r.value }));
+        const csv = toCsvString(rows, ["Time", "Value"]);
+        downloadBlob(csv, `methane_graph_${new Date().toISOString().replace(/[:.]/g,"-")}.csv`);
+    }
+}
+
+// ---------------------------
+//  ADD UI BUTTONS (manual save + graph csv)
+// ---------------------------
+const controls = document.createElement("div");
+controls.style.marginTop = "18px";
+controls.innerHTML = `
+  <h3>CSV Logging & Exports</h3>
+  <button id="saveFullBtn">Save Full Log (Timestamped)</button>
+  <button id="tempGraphCsvBtn" style="margin-left:10px;">Temp Graph CSV</button>
+  <button id="methGraphCsvBtn" style="margin-left:10px;">Methane Graph CSV</button>
+  <div style="font-size:0.9rem; color:#555; margin-top:6px;">
+    Note: first click on any button may be required to allow automatic downloads.
+  </div>
+`;
+document.body.appendChild(controls);
+
+document.getElementById("saveFullBtn").onclick = saveFullCsvs;
+document.getElementById("tempGraphCsvBtn").onclick = () => saveGraphCsv("temp");
+document.getElementById("methGraphCsvBtn").onclick = () => saveGraphCsv("meth");
+
+// ---------------------------
+//  OPTIONAL: small cleanup to cap logs (prevent memory growth)
+// ---------------------------
+// Keep last N entries to avoid huge memory usage; adjust as needed:
+const MAX_ENTRIES = 3600 * 6; // ~6 hours at 1Hz -> adjust if needed
+setInterval(() => {
+    if (tempLog.length > MAX_ENTRIES) tempLog.splice(0, tempLog.length - MAX_ENTRIES);
+    if (methLog.length > MAX_ENTRIES) methLog.splice(0, methLog.length - MAX_ENTRIES);
+}, 60000);
+</script>
+
+</body>
+</html>
